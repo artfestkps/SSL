@@ -8,3 +8,11 @@ function adminPlayerPage(s){
 }
 function removePlayerRow(id){const p=state.players.find(p=>p.id===id);if(!p)return;let assigned=['sold','free'].includes(p.status)||p.team;let detail=assigned?' They will be removed from '+p.team+' and their verified purchase price will be refunded.':'';if(confirm('Remove '+p.name+' from the season?'+detail+' This cannot be undone.'))act('removePlayer',{id})}
 function removeCaptainRow(id){const team=state.teams.find(t=>t.id===id);if(team&&confirm('Remove captain '+team.squad[0]+' and delete '+team.name+'? Their manager link will stop working. Teams with other players or matches are protected. This cannot be undone.'))act('removeCaptainTeam',{id})}
+function publicPlayerPage(s){
+  const captains=s.teams.map(t=>({id:t.id,name:t.squad[0],photo:t.captainPhoto||'',status:'captain',team:t.name})).filter(p=>p.name);
+  const available=s.players.filter(p=>!['sold','free'].includes(p.status)&&!p.team);
+  const assigned=s.players.filter(p=>['sold','free'].includes(p.status)||p.team);
+  const rows=[...available,...captains,...assigned];
+  return card(`<div class="team-top"><div><h2>Players</h2><p>Available players first · assigned players below</p></div><span class="pill">${rows.length} players</span></div>
+  ${rows.map(p=>{const taken=p.status==='captain'||p.status==='sold'||p.status==='free'||!!p.team,initials=p.name.trim().split(/\s+/).slice(0,2).map(part=>part[0]).join('').toUpperCase();return `<div class="player-admin-row ${taken?'player-assigned':'player-available'}"><div class="squad-person">${p.photo?`<img class="squad-avatar" src="${esc(p.photo)}" alt="">`:`<span class="squad-avatar" aria-hidden="true">${esc(initials)}</span>`}<span><b>${esc(p.name)}</b><br><span class="muted">${p.status==='captain'?'Captain · '+esc(p.team):taken?'Assigned · '+esc(p.team||''):esc(p.status)}${p.photo?'':' · No photo'}</span></span></div></div>`}).join('')||'<div class="empty">No players to show.</div>'}`);
+}
