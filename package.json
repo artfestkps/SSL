@@ -11,8 +11,12 @@
     "node": ">=18"
   },
   "dependencies": {
+    "@expo-google-fonts/noto-sans-malayalam": "^0.4.2",
+    "dejavu-fonts-ttf": "^2.37.3",
     "livekit-client": "^2.26.3",
     "livekit-server-sdk": "^2.21.0",
-    "pg": "^8.23.1"
+    "pdfkit": "^0.21.0",
+    "pg": "^8.23.1",
+    "sharp": "^0.35.6"
   }
 }
