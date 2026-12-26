@@ -50,6 +50,7 @@ if(u.pathname==='/api'&&req.method==='POST'){try{let chunks=[],size=0;for await(
 switch(x.action){
 case 'team':need();db.teams.push({id:id(),secret:id(),name:required(x.name),budget:db.rules.budget,squad:[required(x.manager)]});break;
 case 'player':need();db.players.push({id:id(),name:required(x.name),photo:image(x.photo),status:'available'});break;
+case 'removePlayer':need();{let p=db.players.find(p=>p.id===x.id);if(!p)throw Error('Player not found');if(['sold','free'].includes(p.status)||p.team)throw Error('A sold or assigned player cannot be removed');db.players=db.players.filter(p=>p.id!==x.id);if(db.current?.player===x.id)db.current=null}break;
 case 'rename':need();{let t=db.teams.find(t=>t.id===x.id);if(!t)throw Error('Team not found');let old=t.name;t.name=required(x.name);db.players.forEach(p=>{if(p.team===old)p.team=t.name});db.tournament.fixtures.forEach(f=>{if(f.home===old)f.home=t.name;if(f.away===old)f.away=t.name})}break;
 case 'photo':need();{let p=db.players.find(p=>p.id===x.id);if(!p)throw Error('Player not found');p.photo=image(x.photo)}break;
 case 'captainPhoto':need();{let t=db.teams.find(t=>t.id===x.id);if(!t)throw Error('Team not found');t.captainPhoto=image(x.photo)}break;
