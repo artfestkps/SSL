@@ -1,0 +1,13 @@
+{
+  "name": "ssl-11-league-portal",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SSL auction and tournament portal prototype",
+  "scripts": {
+    "start": "node server.js",
+    "setup": "node setup.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
