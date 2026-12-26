@@ -1,5 +1,19 @@
 // A fresh sale produces one announcement per open tab. Audio needs a user gesture.
 let saleReady=false,lastSaleId=null,saleAudioEnabled=false,saleAudioContext=null,saleOverlayTimeout;
+function announceAuctionChange(previous,next){
+  if(!previous||!next||!saleAudioEnabled||!('speechSynthesis' in window))return;
+  const old=previous.current,current=next.current;
+  if(!current)return;
+  let message='';
+  if(current.status==='ready'&&(!old||old.player!==current.player||old.status!=='ready')){
+    const player=next.players.find(p=>p.id===current.player);
+    if(player)message='Next player is '+player.name;
+  }else if(current.team&&(!old||old.player!==current.player||old.team!==current.team||old.price!==current.price)){
+    const team=next.teams.find(t=>t.id===current.team);
+    if(team)message='Now the current bid is with '+team.name;
+  }
+  if(message){try{let utterance=new SpeechSynthesisUtterance(message);utterance.lang='en-IN';window.speechSynthesis.speak(utterance)}catch{}}
+}
 function toggleSaleAudio(){
   saleAudioEnabled=!saleAudioEnabled;
   if(saleAudioEnabled){
