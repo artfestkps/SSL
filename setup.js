@@ -54,7 +54,7 @@ Ramil
 Sahal K
 Adil Samnas
 Ismaeel`.split('\n');
-db.teams=captains.map(name=>({id:token(),secret:token(),name:`Team ${name}`,budget:1000,squad:[name]}));
+db.teams=captains.map(name=>({id:token(),secret:token(),name:`Team ${name}`,budget:100,squad:[name]}));
 db.players=names.filter(name=>!captains.includes(name)).map(name=>({id:token(),name,photo:'',status:'available'}));
 fs.writeFileSync(file,JSON.stringify(db,null,2));
 console.log(`Set up ${db.teams.length} teams and ${db.players.length} auction players.`);
