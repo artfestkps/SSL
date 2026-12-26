@@ -1,5 +1,6 @@
 const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto');
 const {AccessToken,RoomServiceClient}=require('livekit-server-sdk');
+const {Pool}=require('pg');
 const file=path.join(__dirname,'data.json'),id=()=>crypto.randomBytes(24).toString('hex');
 const isNew=!fs.existsSync(file);
 let db=!isNew?JSON.parse(fs.readFileSync(file)):{admin:process.env.ADMIN_KEY||id(),min:6,teams:[],players:[],current:null,history:[]};
@@ -11,15 +12,36 @@ if(legacyRules()&&!db.history.length&&db.current?.status!=='running'&&db.teams.e
 db.tournament??={fixtures:[],events:[],gallery:[],live:''};
 db.edition??='SSL 11';
 const clients=new Set(), save=()=>fs.writeFileSync(file,JSON.stringify(db,null,2));
+const pool=process.env.DATABASE_URL?new Pool({connectionString:process.env.DATABASE_URL,ssl:{rejectUnauthorized:true},max:3}):null;
+let queue=Promise.resolve(),dirty=false;
+function notify(){for(const c of clients)c.write('data: update\n\n')}
+function withDatabase(fn){
+  if(!pool)return fn();
+  const run=queue.then(async()=>{const client=await pool.connect();try{
+    await client.query('BEGIN');
+    const result=await client.query('SELECT payload FROM ssl_portal_state WHERE id=1 FOR UPDATE');
+    if(!result.rows.length)throw Error('Database is not initialized');
+    db=result.rows[0].payload;dirty=false;
+    const value=await fn();
+    const changed=dirty;
+    if(changed)await client.query('UPDATE ssl_portal_state SET payload=$1::jsonb WHERE id=1',[JSON.stringify(db)]);
+    await client.query('COMMIT');
+    if(changed)notify();
+    return value;
+  }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e}finally{client.release()}});
+  queue=run.catch(()=>{});return run;
+}
 const liveConfig=()=>process.env.LIVEKIT_URL&&process.env.LIVEKIT_API_KEY&&process.env.LIVEKIT_API_SECRET;
 const roomName=slot=>'ssl-live-'+slot;
 const liveClient=()=>new RoomServiceClient(process.env.LIVEKIT_URL.replace(/^wss:/,'https:').replace(/^ws:/,'http:'),process.env.LIVEKIT_API_KEY,process.env.LIVEKIT_API_SECRET);
 const json=(res,code,value)=>{res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(value))};
-function update(){save();for(const c of clients)c.write('data: update\n\n')}
+function update(){if(pool)dirty=true;else{save();notify()}}
 function closeAuction(){let a=db.current;if(!a||a.status!=='running')return;let now=Date.now();if(now<a.ends&&(a.team||!a.firstBidEnds||now<a.firstBidEnds))return;let p=db.players.find(p=>p.id===a.player);if(a.team){let t=db.teams.find(t=>t.id===a.team);t.budget-=a.price;t.squad.push(p.name);p.status='sold';p.team=t.name;db.history.unshift(`${p.name} sold to ${t.name} for ₹${a.price}`)}else{p.status='unsold';db.history.unshift(`${p.name} was unsold`)}a.status='closed';update()}
-setInterval(closeAuction,500);
-function view(){return {edition:db.edition,min:db.min,rules:db.rules,teams:db.teams.map(({secret,...t})=>t),players:db.players,current:db.current,history:db.history,tournament:db.tournament}}
-const server=http.createServer(async(req,res)=>{let u=new URL(req.url,'http://localhost');if(u.pathname==='/events'){res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});res.write('\n');clients.add(res);req.on('close',()=>clients.delete(res));return}
+setInterval(()=>{if(db.current?.status!=='running')return;if(pool)withDatabase(()=>closeAuction()).catch(()=>{});else closeAuction()},1000);
+function view(){return {storage:pool?'database':'local',edition:db.edition,min:db.min,rules:db.rules,teams:db.teams.map(({secret,...t})=>t),players:db.players,current:db.current,history:db.history,tournament:db.tournament}}
+async function handler(req,res){let u=new URL(req.url,'http://localhost');
+if(pool&&u.pathname==='/api'&&!req.stateLocked){try{let output=await withDatabase(async()=>{let result={status:200,headers:{},body:''},capture={writeHead:(status,headers)=>{result.status=status;result.headers=headers||{}},end:body=>{result.body=body||''}};req.stateLocked=true;await handler(req,capture);return result});res.writeHead(output.status,output.headers);res.end(output.body)}catch(e){json(res,503,{error:'Database unavailable. No changes were saved; please retry.'})}return}
+if(u.pathname==='/events'){res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});res.write('\n');clients.add(res);req.on('close',()=>clients.delete(res));return}
 if(u.pathname==='/livekit-client.js'||u.pathname==='/live.js'){res.writeHead(200,{'Content-Type':'application/javascript; charset=utf-8'});fs.createReadStream(u.pathname==='/live.js'?path.join(__dirname,'live.js'):path.join(__dirname,'node_modules','livekit-client','dist','livekit-client.umd.js')).pipe(res);return}
 if(u.pathname==='/live/status'&&req.method==='GET'){if(!liveConfig()){json(res,200,{configured:false,slots:[]});return}try{let client=liveClient(),rooms=await client.listRooms([roomName(1),roomName(2)]),slots=[];for(const slot of [1,2]){if(!rooms.some(r=>r.name===roomName(slot))){slots.push({slot,live:false});continue}let people=await client.listParticipants(roomName(slot)),publisher=people.find(p=>p.identity.startsWith('publisher-'));let label='Live match';if(publisher){try{label=JSON.parse(publisher.metadata||'{}').label||label}catch{}}slots.push({slot,live:!!publisher,label})}json(res,200,{configured:true,slots})}catch(e){json(res,503,{error:'Live video service unavailable. Please try again.'})}return}
 if(u.pathname==='/live/token'&&req.method==='POST'){try{let chunks=[],size=0;for await(const c of req){size+=c.length;if(size>5000)throw Error('Request too large');chunks.push(c)}let x=JSON.parse(Buffer.concat(chunks)),slot=Number(x.slot),publish=x.publish===true;if(!liveConfig())throw Error('Live video is not configured yet');if(![1,2].includes(slot))throw Error('Choose a valid live match');if(publish&&x.key!==db.admin)throw Error('Admin access required');let label=String(x.label||'Live match').trim().slice(0,100)||'Live match';if(publish){let client=liveClient(),rooms=await client.listRooms([roomName(slot)]);if(rooms.length){let people=await client.listParticipants(roomName(slot));if(people.some(p=>p.identity.startsWith('publisher-')))throw Error('This match is already broadcasting. Choose the other live slot.')}}let at=new AccessToken(process.env.LIVEKIT_API_KEY,process.env.LIVEKIT_API_SECRET,{identity:(publish?'publisher-':'viewer-')+id(),name:publish?'Match broadcaster':'Spectator',metadata:publish?JSON.stringify({label}):'',ttl:'10m'});at.addGrant({roomJoin:true,room:roomName(slot),canPublish:publish,canSubscribe:!publish,canPublishData:false});json(res,200,{url:process.env.LIVEKIT_URL,token:await at.toJwt()})}catch(e){json(res,400,{error:e.message||'Unable to join live video'})}return}
@@ -46,5 +68,7 @@ case 'newEdition':need();if(x.confirm!=='NEW EDITION')throw Error('Type NEW EDIT
 default:throw Error('Unknown action')}
 update();res.writeHead(200,{'Content-Type':'application/json'});res.end('{}')
 }catch(e){res.writeHead(400,{'Content-Type':'application/json'});res.end(JSON.stringify({error:e.message}))}return}
-if(u.pathname==='/'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end(fs.readFileSync(path.join(__dirname,'index.html')));return}res.writeHead(404);res.end()});
-save();server.listen(process.env.PORT||3000,()=>console.log(`SSL auction running at http://localhost:${process.env.PORT||3000}/?key=${db.admin}`));
+if(u.pathname==='/'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end(fs.readFileSync(path.join(__dirname,'index.html')));return}res.writeHead(404);res.end()}
+const server=http.createServer(handler);
+async function start(){if(pool){const client=await pool.connect();try{await client.query('BEGIN');await client.query('INSERT INTO ssl_portal_state (id,payload) VALUES (1,$1::jsonb) ON CONFLICT (id) DO NOTHING',[JSON.stringify(db)]);let row=await client.query('SELECT payload FROM ssl_portal_state WHERE id=1');db=row.rows[0].payload;await client.query('COMMIT')}catch(e){await client.query('ROLLBACK').catch(()=>{});throw e}finally{client.release()}console.log('Persistent database connected.')}else{save();console.log('Local storage only.')}server.listen(process.env.PORT||3000,()=>console.log('SSL portal listening.'))}
+start().catch(e=>{console.error('Could not initialize SSL portal database:',e.message);process.exitCode=1;server.close();pool?.end()});

@@ -1,13 +1,12 @@
-SSL 11 LEAGUE PORTAL — LOCAL TEST VERSION
+SSL 11 LEAGUE PORTAL
 
-Install Node.js and run: npm start
-Open the private admin link printed in the terminal. A fresh installation
-automatically creates eight teams and 41 auction players.
+Run locally: npm ci, then npm start. If DATABASE_URL is not configured,
+the application stores its data in local data.json. Keep that file private;
+it contains admin and manager keys and must never be uploaded to GitHub.
 
-The data.json file contains your season data and private admin/manager keys.
-Keep it private, back it up and never upload it to GitHub.
+See DEPLOYMENT.md and supabase-setup.sql for persistent database setup.
+The first database connection starts with the local state available on
+that instance; it does not automatically import a previous Render instance.
 
-This version saves data and selected images locally. It is NOT ready for a
-real online auction: free hosting may delete local files, so persistent data
-and image storage and security improvements are needed first.
-See DEPLOYMENT.md for details.
+The application still requires testing with a real Supabase project and
+multiple users before running an actual auction.
