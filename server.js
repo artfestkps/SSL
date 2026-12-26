@@ -14,7 +14,14 @@ db.edition??='SSL 11';
 const clients=new Set(), save=()=>fs.writeFileSync(file,JSON.stringify(db,null,2));
 const pool=process.env.DATABASE_URL?new Pool({connectionString:process.env.DATABASE_URL,ssl:{rejectUnauthorized:true},max:3}):null;
 let queue=Promise.resolve(),dirty=false;
-function notify(){for(const c of clients)c.write('data: update\n\n')}
+function notify(kind='full'){
+  let message=kind==='auction'?{kind:'auction',serverNow:Date.now(),current:db.current,
+    teams:db.teams.map(t=>({id:t.id,name:t.name,budget:t.budget,squad:t.squad})),
+    players:db.players.map(p=>({id:p.id,name:p.name,status:p.status,team:p.team})),
+    history:db.history,lastSale:db.lastSale||null}:{kind:'refresh'};
+  const frame='data: '+JSON.stringify(message)+'\n\n';
+  for(const c of clients)c.write(frame);
+}
 function withDatabase(fn){
   if(!pool)return fn();
   const run=queue.then(async()=>{const client=await pool.connect();try{
@@ -26,7 +33,7 @@ function withDatabase(fn){
     const changed=dirty;
     if(changed)await client.query('UPDATE ssl_portal_state SET payload=$1::jsonb WHERE id=1',[JSON.stringify(db)]);
     await client.query('COMMIT');
-    if(changed)notify();
+    if(changed)notify(changed);
     return value;
   }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e}finally{client.release()}});
   queue=run.catch(()=>{});return run;
@@ -35,13 +42,13 @@ const liveConfig=()=>process.env.LIVEKIT_URL&&process.env.LIVEKIT_API_KEY&&proce
 const roomName=slot=>'ssl-live-'+slot;
 const liveClient=()=>new RoomServiceClient(process.env.LIVEKIT_URL.replace(/^wss:/,'https:').replace(/^ws:/,'http:'),process.env.LIVEKIT_API_KEY,process.env.LIVEKIT_API_SECRET);
 const json=(res,code,value)=>{res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(value))};
-function update(){if(pool)dirty=true;else{save();notify()}}
-function closeAuction(){let a=db.current;if(!a||a.status!=='running')return;let now=Date.now();if(now<a.ends&&(a.team||!a.firstBidEnds||now<a.firstBidEnds))return;let p=db.players.find(p=>p.id===a.player);if(a.team){let t=db.teams.find(t=>t.id===a.team);t.budget-=a.price;t.squad.push(p.name);p.status='sold';p.team=t.name;db.history.unshift(`${p.name} sold to ${t.name} for ₹${a.price}`);db.lastSale={id:id(),player:p.name,team:t.name,price:a.price,free:false}}else{p.status='unsold';db.history.unshift(`${p.name} was unsold`)}a.status='closed';update()}
+function update(kind='full'){if(pool)dirty=dirty==='full'||kind==='full'?'full':'auction';else{save();notify(kind)}}
+function closeAuction(){let a=db.current;if(!a||a.status!=='running')return;let now=Date.now();if(now<a.ends&&(a.team||!a.firstBidEnds||now<a.firstBidEnds))return;let p=db.players.find(p=>p.id===a.player);if(a.team){let t=db.teams.find(t=>t.id===a.team);t.budget-=a.price;t.squad.push(p.name);p.status='sold';p.team=t.name;db.history.unshift(`${p.name} sold to ${t.name} for ₹${a.price}`);db.lastSale={id:id(),player:p.name,team:t.name,price:a.price,free:false}}else{p.status='unsold';db.history.unshift(`${p.name} was unsold`)}a.status='closed';update('auction')}
 setInterval(()=>{if(db.current?.status!=='running')return;if(pool)withDatabase(()=>closeAuction()).catch(()=>{});else closeAuction()},1000);
-function view(){return {storage:pool?'database':'local',edition:db.edition,min:db.min,rules:db.rules,teams:db.teams.map(({secret,...t})=>t),players:db.players,current:db.current,history:db.history,tournament:db.tournament,lastSale:db.lastSale||null}}
+function view(){return {serverNow:Date.now(),storage:pool?'database':'local',edition:db.edition,min:db.min,rules:db.rules,teams:db.teams.map(({secret,...t})=>t),players:db.players,current:db.current,history:db.history,tournament:db.tournament,lastSale:db.lastSale||null}}
 async function handler(req,res){let u=new URL(req.url,'http://localhost');
 if(pool&&u.pathname==='/api'&&!req.stateLocked){try{let output=await withDatabase(async()=>{let result={status:200,headers:{},body:''},capture={writeHead:(status,headers)=>{result.status=status;result.headers=headers||{}},end:body=>{result.body=body||''}};req.stateLocked=true;await handler(req,capture);return result});res.writeHead(output.status,output.headers);res.end(output.body)}catch(e){json(res,503,{error:'Database unavailable. No changes were saved; please retry.'})}return}
-if(u.pathname==='/events'){res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});res.write('\n');clients.add(res);req.on('close',()=>clients.delete(res));return}
+if(u.pathname==='/events'){res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache, no-transform','Connection':'keep-alive','X-Accel-Buffering':'no'});res.write(': connected\n\n');clients.add(res);const heartbeat=setInterval(()=>res.write(': heartbeat\n\n'),20000);req.on('close',()=>{clearInterval(heartbeat);clients.delete(res)});return}
 if(u.pathname==='/livekit-client.js'||u.pathname==='/live.js'||u.pathname==='/celebration.js'){res.writeHead(200,{'Content-Type':'application/javascript; charset=utf-8'});let asset=u.pathname==='/livekit-client.js'?path.join(__dirname,'node_modules','livekit-client','dist','livekit-client.umd.js'):path.join(__dirname,u.pathname.slice(1));fs.createReadStream(asset).pipe(res);return}
 if(u.pathname==='/live/status'&&req.method==='GET'){if(!liveConfig()){json(res,200,{configured:false,slots:[]});return}try{let client=liveClient(),rooms=await client.listRooms([roomName(1),roomName(2)]),slots=[];for(const slot of [1,2]){if(!rooms.some(r=>r.name===roomName(slot))){slots.push({slot,live:false});continue}let people=await client.listParticipants(roomName(slot)),publisher=people.find(p=>p.identity.startsWith('publisher-'));let label='Live match';if(publisher){try{label=JSON.parse(publisher.metadata||'{}').label||label}catch{}}slots.push({slot,live:!!publisher,label})}json(res,200,{configured:true,slots})}catch(e){json(res,503,{error:'Live video service unavailable. Please try again.'})}return}
 if(u.pathname==='/live/token'&&req.method==='POST'){try{let chunks=[],size=0;for await(const c of req){size+=c.length;if(size>5000)throw Error('Request too large');chunks.push(c)}let x=JSON.parse(Buffer.concat(chunks)),slot=Number(x.slot),publish=x.publish===true;if(!liveConfig())throw Error('Live video is not configured yet');if(![1,2].includes(slot))throw Error('Choose a valid live match');if(publish&&x.key!==db.admin)throw Error('Admin access required');let label=String(x.label||'Live match').trim().slice(0,100)||'Live match';if(publish){let client=liveClient(),rooms=await client.listRooms([roomName(slot)]);if(rooms.length){let people=await client.listParticipants(roomName(slot));if(people.some(p=>p.identity.startsWith('publisher-')))throw Error('This match is already broadcasting. Choose the other live slot.')}}let at=new AccessToken(process.env.LIVEKIT_API_KEY,process.env.LIVEKIT_API_SECRET,{identity:(publish?'publisher-':'viewer-')+id(),name:publish?'Match broadcaster':'Spectator',metadata:publish?JSON.stringify({label}):'',ttl:'10m'});at.addGrant({roomJoin:true,room:roomName(slot),canPublish:publish,canSubscribe:!publish,canPublishData:false});json(res,200,{url:process.env.LIVEKIT_URL,token:await at.toJwt()})}catch(e){json(res,400,{error:e.message||'Unable to join live video'})}return}
@@ -68,7 +75,7 @@ case 'gallery':need();db.tournament.gallery.push({id:id(),url:image(required(x.u
 case 'restartAuction':need();if(x.confirm!=='RESTART AUCTION')throw Error('Type RESTART AUCTION to confirm');if(a?.status==='running')throw Error('Cannot restart while an auction is running');if(legacyRules())db.rules=newRules();for(const t of db.teams){t.squad=t.squad.slice(0,1);t.budget=db.rules.budget}for(const p of db.players){p.status='available';delete p.team}db.current=null;db.history=[];db.lastSale=null;break;
 case 'newEdition':need();if(x.confirm!=='NEW EDITION')throw Error('Type NEW EDITION to confirm');if(a?.status==='running')throw Error('Cannot start a new edition while an auction is running');{let edition=required(x.edition);if(edition.length>60)throw Error('Edition name must be 60 characters or fewer');db.edition=edition;db.teams=[];db.players=[];db.current=null;db.history=[];db.lastSale=null;db.tournament={fixtures:[],events:[],gallery:[],live:''}}break;
 default:throw Error('Unknown action')}
-update();res.writeHead(200,{'Content-Type':'application/json'});res.end('{}')
+update(['show','start','bid','pass'].includes(x.action)?'auction':'full');res.writeHead(200,{'Content-Type':'application/json'});res.end('{}')
 }catch(e){res.writeHead(400,{'Content-Type':'application/json'});res.end(JSON.stringify({error:e.message}))}return}
 if(u.pathname==='/'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end(fs.readFileSync(path.join(__dirname,'index.html')));return}res.writeHead(404);res.end()}
 const server=http.createServer(handler);
