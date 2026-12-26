@@ -9,5 +9,9 @@
   },
   "engines": {
     "node": ">=18"
+  },
+  "dependencies": {
+    "livekit-client": "^2.26.3",
+    "livekit-server-sdk": "^2.21.0"
   }
 }
