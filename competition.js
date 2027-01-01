@@ -22,7 +22,37 @@ function standings(t,pool){
       else r.l++
     }
   }
-  return rows.sort((a,b)=>b.pts-a.pts||(b.gf-b.ga)-(a.gf-a.ga)||b.gf-a.gf)
+  const compare=(a,b)=>b.pts-a.pts||(b.gf-b.ga)-(a.gf-a.ga)
+  rows.sort(compare)
+  for(let start=0;start<rows.length;){
+    let end=start+1
+    while(end<rows.length&&compare(rows[start],rows[end])===0)end++
+    const group=rows.slice(start,end)
+    const order=t.decisions?.[pool]?.[start+1]
+    const decided=order?.length===group.length&&group.every(r=>order.includes(r.id))
+    if(decided)group.sort((a,b)=>order.indexOf(a.id)-order.indexOf(b.id))
+    group.forEach((r,i)=>{
+      r.pending=group.length>1&&!decided
+      r.rank=start+1+(r.pending?0:i)
+      if(group.length>1)r.tieStart=start+1
+      rows[start+i]=r
+    })
+    start=end
+  }
+  return rows
+}
+
+function decideTie(t,x){
+  const pool=x.pool
+  if(!t.entries||!['A','B'].includes(pool)||!t.fixtures.filter(f=>f.pool===pool).every(f=>f.status==='finished'))
+    throw Error('Finish all matches in this pool first')
+  if(x.version!==(t.tieVersion||0))throw Error('Standings changed. Refresh and check the table.')
+  const group=standings(t,pool).filter(r=>r.tieStart===x.rank)
+  if(group.length<2||!Array.isArray(x.ids)||x.ids.length!==group.length||
+     !group.every(r=>x.ids.includes(r.id)))throw Error('Choose each tied team exactly once')
+  t.decisions={...t.decisions,[pool]:{...t.decisions?.[pool],[x.rank]:x.ids.slice()}}
+  t.tieVersion=x.version+1
+  advance(t)
 }
 
 function generate(t,teams,ids){
@@ -58,8 +88,9 @@ function advance(t){
     if(f.status!=='scheduled')throw Error('This changes a knockout match already played or underway')
     Object.assign(f,{home,away,revision:f.revision+1})
   }
-  assign(first,complete?a[0].name:'',complete?b[1].name:'')
-  assign(second,complete?a[1].name:'',complete?b[0].name:'')
+  const qualifier=r=>complete&&!r.pending?r.name:''
+  assign(first,qualifier(a[0]),qualifier(b[1]))
+  assign(second,qualifier(a[1]),qualifier(b[0]))
   assign(final,first.winner,second.winner)
 }
 
@@ -67,6 +98,11 @@ function change(db,x,now=Date.now()){
   const t={...db.tournament,fixtures:structuredClone(db.tournament.fixtures),events:[...db.tournament.events]}
   if(x.action==='generate'){
     generate(t,db.teams,x.ids)
+    db.tournament=t
+    return
+  }
+  if(x.action==='decideTie'){
+    decideTie(t,x)
     db.tournament=t
     return
   }
@@ -113,6 +149,10 @@ function change(db,x,now=Date.now()){
       if(e.type==='Goal'&&f[key])f[key]--
     }else if(x.action==='score'){
       if(![x.homeScore,x.awayScore].every(n=>Number.isSafeInteger(n)&&n>=0))throw Error('Enter both scores')
+      if(f.pool&&f.status==='finished'&&(!x.finish||f.homeScore!==x.homeScore||f.awayScore!==x.awayScore)){
+        t.decisions={...t.decisions,[f.pool]:{}}
+        t.tieVersion=(t.tieVersion||0)+1
+      }
       Object.assign(f,{homeScore:x.homeScore,awayScore:x.awayScore,status:x.finish?'finished':'live',winner:''})
       if(x.finish){
         f.elapsed=elapsed;f.started=null;f.finishedAt=now
@@ -128,4 +168,45 @@ function change(db,x,now=Date.now()){
   f.revision++
   db.tournament=t
 }
-module.exports={clubs,suggestions,standings,change}
+// Times are local to the ground. Never invent a calendar date or convert time zones.
+function scheduledFixtures(t){
+  if(!t.entries)return t.fixtures
+  const order=t.order||t.fixtures.map(f=>f.id)
+  return t.fixtures.map(f=>{
+    const slot=order.indexOf(f.id)
+    const minutes=18*60+slot*15
+    const time=f.date?.slice(11,16)||Math.floor(minutes/60)+':'+String(minutes%60).padStart(2,'0')
+    const hour=Number(time.slice(0,2))
+    const kickoff=(hour%12||12)+time.slice(2)+(hour>=12?' PM':' AM')
+    return {...f,kickoff}
+  })
+}
+
+function assignPlayer(db,x){
+  if(db.current?.status==='running')throw Error('Finish the current auction first')
+  const team=db.teams.find(t=>t.id===x.teamId)
+  if(!team)throw Error('Select a team')
+  if(team.squad.length>=db.min&&x.confirmSize!==team.squad.length)
+    throw Error('Confirm the current squad size before adding an extra player')
+  const normal=name=>name.trim().replace(/\s+/g,' ').toLowerCase()
+  let player
+  if(x.playerId){
+    player=db.players.find(p=>p.id===x.playerId)
+    if(!player||player.team||['sold','free'].includes(player.status))
+      throw Error('Select an unassigned player')
+  }else{
+    const name=String(x.name||'').trim().replace(/\s+/g,' ')
+    if(!name)throw Error('Enter the new player name')
+    if(db.players.some(p=>normal(p.name)===normal(name))||
+       db.teams.some(t=>t.squad.some(n=>normal(n)===normal(name))))
+      throw Error('Name already registered. Select the existing player or include distinguishing initials.')
+    player={id:randomUUID(),name,photo:''}
+  }
+  if(team.squad.some(n=>normal(n)===normal(player.name)))throw Error('Name already in this squad')
+  if(!x.playerId)db.players.push(player)
+  Object.assign(player,{status:'free',team:team.name,price:0})
+  team.squad.push(player.name)
+  if(db.current?.player===player.id)db.current=null
+  db.history.unshift(player.name+' assigned to '+team.name+' by admin at no cost')
+}
+module.exports={clubs,suggestions,standings,change,scheduledFixtures,assignPlayer}

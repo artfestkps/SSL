@@ -25,6 +25,12 @@ Deploy the Node service against the existing season database. Confirm storage is
 
 Each club plays three matches. Open a fixture to enter kickoff and venue or use Match centre to select a match. Start the clock, select a team and player, then add a goal. Enter an assist separately. Stop and resume exclude the stoppage. Reset clears only the timer. Undo removes the most recent live event. Manual score changes do not create or remove player events.
 
-Finish each match to award points (3/1/0). Ties use goal difference, goals scored and finally poster order. After all 12 pool results the semi-finals are A1 vs B2 and A2 vs B1. For drawn knockout matches select a shootout winner before finishing. Corrections that would replace a participant in a started knockout are blocked.
+Finish each match to award points (3/1/0). Equal points are ranked by goal difference. After all six matches in a pool finish, use Tournament data → Stats to assign each tied team a place and save the decision. Reopening or correcting a pool result clears that pool’s decisions. After all 12 pool results and any qualifying ties are settled, the semi-finals are A1 vs B2 and A2 vs B1. For drawn knockout matches select a shootout winner before finishing. Corrections that would replace a participant in a started knockout are blocked.
 
 Run `node competition.test.js` to verify the draw, scoring, clock and qualification rules.
+
+## Kickoffs and late squad additions
+
+Existing and new fixtures show local kickoff times from 6:00 PM in 15-minute intervals through 9:30 PM. Saving a new order updates the automatic slots. A date and time set in Match centre overrides that match's automatic time. Clear the override to return to the automatic slot. Start the live clock manually.
+
+If the Auction area is hidden, turn on Settings → Views → Admin → Auction. In Auction → Players or Auction → Auction, use Assign directly to a team. Select an available player or enter a new name and choose the team. Direct assignment costs nothing. Confirming an extra player on a full squad leaves the normal bid and draw limits unchanged.

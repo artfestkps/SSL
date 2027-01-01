@@ -13,11 +13,11 @@ function match(f){
   const pending={'Semi-final 1':['A1','B2'],'Semi-final 2':['A2','B1'],Final:['Winner SF1','Winner SF2']}[f.stage]||[]
   const score=f.status==='scheduled'?'vs':f.homeScore+' – '+f.awayScore
   return `<div class="game">
-    <div class="game-meta"><span>${esc(f.stage)} · ${esc(f.status)}</span>
+    <div class="game-meta"><span>${f.kickoff?'<b>'+esc(f.kickoff)+'</b> · ':''}${esc(f.stage)} · ${esc(f.status)}</span>
     ${f.stage&&f.status!=='scheduled'?`<strong data-clock="${f.started||0}" data-elapsed="${f.elapsed}"></strong>`:''}</div>
     <div class="scoreboard"><b>${esc(f.home||pending[0])}</b><strong>${score}</strong><b>${esc(f.away||pending[1])}</b></div>
     ${f.winner?`<p>Winner · ${esc(f.winner)}</p>`:''}
-    ${f.date||f.venue?`<small>${esc([f.date?.replace('T',' '),f.venue].filter(Boolean).join(' · '))}</small>`:''}
+    ${f.date||f.venue?`<small>${esc([f.kickoff?f.date?.slice(0,10):f.date?.replace('T',' '),f.venue].filter(Boolean).join(' · '))}</small>`:''}
   </div>`
 }
 function setupPools(t,admin){
@@ -40,9 +40,36 @@ function leaders(t,short){
     return card(`<div class="eyebrow">LEADERBOARD</div><h2>${title}</h2>${sorted.filter(([,n])=>!short||n===sorted[0][1]).map(([name,n])=>`<div class="line"><b>${esc(name)}</b><span class="pill">${n}</span></div>`).join('')||'<p>No records yet.</p>'}`,'half')
   }).join('')
 }
+function tieControls(rows,short){
+  const pool=rows[0].pool
+  const complete=rows.every(r=>r.p===3)
+  const starts=[...new Set(rows.map(r=>r.tieStart).filter(Boolean))]
+  return starts.map(rank=>{
+    const group=rows.filter(r=>r.tieStart===rank)
+    const pending=group[0].pending
+    if(!complete||short&&rank>2)return ''
+    const status=pending?'Awaiting admin decision':'Order set by admin'
+    const note=`<p><b>Places ${rank}–${rank+group.length-1}</b> · ${status}</p>`
+    if(short||state.role!=='admin')return note
+    const fields=group.map((r,i)=>`<label>Place ${rank+i}
+      <select><option value="">Choose team</option>${group.map(team=>
+        `<option value="${esc(team.id)}" ${!pending&&team===r?'selected':''}>${esc(team.name)}</option>`
+      ).join('')}</select></label>`).join('')
+    return `<details ${pending?'open':''}><summary>${note}</summary>
+      <div class="pool-form">${fields}</div>
+      ${button('Save tie decision',`act('decideTie',{pool:'${pool}',rank:${rank},version:${state.tournament.tieVersion||0},ids:Array.from(this.closest('details').querySelectorAll('select'),el=>el.value)})`)}
+      </details>`
+  }).join('')
+}
 function poolTables(t,short){
-  return t.tables.map((rows,i)=>card(`<div class="eyebrow">${short?'TOP TWO':'STANDINGS'}</div><h2>Pool ${i?'B':'A'}</h2>${
-    short?rows.filter(r=>r.p).slice(0,2).map(r=>`<div class="line"><b>${esc(r.name)}</b><span class="pill">${r.pts} pts</span></div>`).join('')||'<p>Awaiting results</p>':table(rows)}`,'half')).join('')
+  return t.tables.map(rows=>{
+    const top=rows.filter(r=>r.p&&r.rank<=2)
+    const title=short?(top.some(r=>r.pending)?'LEADERS · TIED':'TOP TWO'):'STANDINGS'
+    const summary=top.map(r=>`<div class="line"><b>${r.rank}${r.pending?'=':'.'} ${esc(r.name)}</b><span class="pill">${r.pts} pts</span></div>`).join('')
+    return card(`<div class="eyebrow">${title}</div><h2>Pool ${rows[0].pool}</h2>
+      ${short?(summary||'<p>Awaiting results</p>'):table(rows)}
+      ${tieControls(rows,short)}`,'half')
+  }).join('')
 }
 function matchAction(action,extra={}){
   const f=state.tournament.fixtures.find(m=>m.id===selectedMatch)
@@ -55,10 +82,10 @@ function matchPanel(t,admin){
   const f=t.fixtures.find(m=>m.id===selectedMatch)||t.fixtures.find(m=>m.status==='live')||t.fixtures.find(m=>m.status==='scheduled')||t.fixtures.at(-1)
   selectedMatch=f.id
   const events=t.events.filter(e=>e.fixture===f.id)
-  const chooser=`<label>Match<select id="matchPick" onchange="selectedMatch=this.value;render()">${t.fixtures.map((m,i)=>`<option value="${m.id}" ${m===f?'selected':''}>#${i+1} · ${esc(m.home&&m.away?m.home+' vs '+m.away:m.stage)} · ${m.status}</option>`).join('')}</select></label>`
+  const chooser=`<label>Match<select id="matchPick" onchange="selectedMatch=this.value;render()">${t.fixtures.map((m,i)=>`<option value="${m.id}" ${m===f?'selected':''}>#${i+1} · ${esc(m.kickoff)} · ${esc(m.home&&m.away?m.home+' vs '+m.away:m.stage)} · ${m.status}</option>`).join('')}</select></label>`
   let controls=''
   if(admin){
-    controls=`<details><summary>Kickoff & venue</summary><div class="field">${input('kickoff','Kickoff','datetime-local',f.date)}${input('venue','Venue','text',f.venue)}${button('Save schedule',"matchAction('schedule',{date:v('kickoff'),venue:v('venue')})")}</div></details>`
+    controls=`<details><summary>Kickoff & venue</summary><p>Leave the date and time blank for automatic 15-minute slots from 6:00 PM. A manual kickoff stays with this match.</p><div class="field">${input('kickoff','Kickoff','datetime-local',f.date)}${input('venue','Venue','text',f.venue)}${button('Save schedule',"matchAction('schedule',{date:v('kickoff'),venue:v('venue')})")}</div></details>`
     if(f.home&&f.away){
       if(f.status!=='finished')controls+=`<div class="field">
         ${f.started?button('Stop clock',"matchAction('clock',{mode:'pause'})"):button(f.elapsed?'Resume clock':'Start clock',"matchAction('clock',{mode:'start'})")}
@@ -99,7 +126,6 @@ function competitionView(t,admin){
   const mine=t.entries.find(e=>e.id===state.teamId)
   const own=mine?fs.filter(f=>[f.home,f.away].includes(mine.name)):fs
   const upcoming=own.filter(f=>f.status==='scheduled'&&f.home&&f.away)
-  if(!t.order)upcoming.sort((a,b)=>(a.date||'z').localeCompare(b.date||'z'))
   const next=upcoming[0]
   const latest=own.filter(f=>f.status==='finished').sort((a,b)=>b.finishedAt-a.finishedAt).slice(0,3)
   return (final.winner?card('<h2>Champions · '+esc(final.winner)+'</h2>'):'')+
@@ -137,12 +163,12 @@ function openFixtureOrder(){
     #fixture-order footer{display:flex;justify-content:space-between}
   </style>
   <h2 id="order-title">Reorder fixtures</h2>
-  <p>Drag the ≡ handle or use the arrows. Kickoff times and results stay with each match.</p>
+  <p>Drag the ≡ handle or use the arrows. Automatic times follow the new order. Manual times and results stay with each match.</p>
   <ol>${orderedFixtures(t).map(f=>{
     const title=f.home&&f.away?f.home+' vs '+f.away:f.stage
     return `<li data-id="${esc(f.id)}">
       <button class="grip" aria-label="Drag ${esc(title)}" tabindex="-1">≡</button>
-      <b><small>${esc(f.stage)} · ${f.status}</small>${esc(title)}</b>
+      <b><small><span class="slot">${f.date?esc(f.kickoff):""}</span> · ${esc(f.stage)} · ${f.status}</small>${esc(title)}</b>
       <button data-step="-1" aria-label="Move ${esc(title)} up">↑</button>
       <button data-step="1" aria-label="Move ${esc(title)} down">↓</button></li>`
   }).join('')}</ol>
@@ -150,7 +176,10 @@ function openFixtureOrder(){
   document.body.append(dialog)
   const list=dialog.querySelector('ol')
   const rows=()=>Array.from(list.children)
-  const limits=()=>rows().forEach(row=>{
+  const limits=()=>rows().forEach((row,i)=>{
+    const f=t.fixtures.find(m=>m.id===row.dataset.id)
+    const label=row.querySelector('.slot')
+    if(!f.date)label.textContent=(6+Math.floor(i/4))+':'+String(i%4*15).padStart(2,'0')+' PM'
     row.querySelector('[data-step="-1"]').disabled=!row.previousElementSibling
     row.querySelector('[data-step="1"]').disabled=!row.nextElementSibling
   })
