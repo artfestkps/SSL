@@ -86,22 +86,134 @@ function matchPanel(t,admin){
   return card(chooser+match(f)+controls,'half')+card('<h2>Match events</h2>'+eventList(events),'half')
 }
 function competitionView(t,admin){
-  const fs=t.fixtures
+  const final=t.fixtures.at(-1)
+  const fs=orderedFixtures(t)
   if(!t.entries)return setupPools(t,admin)+(fs.length?card('<h2>League records</h2>'+fs.map(match).join('')):'')
-  if(tab==='Match Statistics')return matchPanel(t,admin)
+  if(tab==='Match Statistics')return matchPanel({...t,fixtures:fs},admin)
   if(tab==='Stats')return poolTables(t,false)+leaders(t,false)
   if(tab==='Fixtures & Results'){
-    return (admin?card('<p>Open a fixture to set its kickoff and venue, control the clock or record a result.</p>'):'')+
+    return (admin?card(button('Reorder fixtures','openFixtureOrder()')+'<p>Open a fixture to set its kickoff and venue, control the clock or record a result.</p>'):'')+
       fs.map((f,i)=>card(match(f)+button('Match '+(i+1)+' · Details',`selectedMatch='${f.id}';chooseTab('Match Statistics')`,'light'),'half')).join('')+
       (t.previous?card('<details><summary>League archive</summary>'+t.previous.fixtures.map(f=>match(f)+eventList(t.previous.events.filter(e=>e.fixture===f.id))).join('')+'</details>'):'')
   }
   const mine=t.entries.find(e=>e.id===state.teamId)
   const own=mine?fs.filter(f=>[f.home,f.away].includes(mine.name)):fs
-  const next=own.filter(f=>f.status==='scheduled'&&f.home&&f.away).sort((a,b)=>(a.date||'z').localeCompare(b.date||'z'))[0]
+  const upcoming=own.filter(f=>f.status==='scheduled'&&f.home&&f.away)
+  if(!t.order)upcoming.sort((a,b)=>(a.date||'z').localeCompare(b.date||'z'))
+  const next=upcoming[0]
   const latest=own.filter(f=>f.status==='finished').sort((a,b)=>b.finishedAt-a.finishedAt).slice(0,3)
-  return (fs.at(-1).winner?card('<h2>Champions · '+esc(fs.at(-1).winner)+'</h2>'):'')+
+  return (final.winner?card('<h2>Champions · '+esc(final.winner)+'</h2>'):'')+
     fs.filter(f=>f.status==='live').map(f=>card(match(f),'on-air')).join('')+
     poolTables(t,true)+leaders(t,true)+
     card('<h2>'+(mine?'Your next match':'Next match')+'</h2>'+(next?match(next):'No upcoming match confirmed.'),'half')+
     card('<h2>Recent results</h2>'+(latest.map(match).join('')||'Awaiting results.'),'half')
+}
+
+function orderedFixtures(t){
+  if(!t.order)return t.fixtures
+  const matches=new Map(t.fixtures.map(f=>[f.id,f]))
+  return t.order.map(id=>matches.get(id))
+}
+
+function openFixtureOrder(){
+  const t=state.tournament
+  const dialog=document.createElement('dialog')
+  dialog.id='fixture-order'
+  dialog.setAttribute('aria-labelledby','order-title')
+  dialog.innerHTML=`<style>
+    #fixture-order{width:min(560px,96vw);max-width:96vw;padding:16px;border:0;border-radius:18px;color:var(--ink)}
+    #fixture-order[open]{display:flex;flex-direction:column;max-height:92dvh}
+    #fixture-order::backdrop{background:#071f17aa}
+    #fixture-order h2{margin:0}
+    #fixture-order ol{overflow-y:auto;overscroll-behavior:contain;padding:0;margin:6px 0 12px;counter-reset:position;user-select:none}
+    #fixture-order li{display:flex;align-items:center;border-bottom:1px solid #dae5db;background:white;min-height:66px;counter-increment:position}
+    #fixture-order li.dragging{position:relative;z-index:1;background:#e9f7c0;box-shadow:0 4px 14px #163d2226}
+    #fixture-order li b{flex:1;font-size:13px;overflow-wrap:anywhere}
+    #fixture-order small{display:block;color:#45644e;font-weight:500;margin-bottom:3px}
+    #fixture-order small:before{content:counter(position) " · ";font-weight:800}
+    #fixture-order li button{border:0;background:transparent;color:#153d2b;min-width:40px;height:48px;font-size:21px}
+    #fixture-order li button:disabled{opacity:.22}
+    #fixture-order .grip{touch-action:none;cursor:grab;font-size:25px}
+    #fixture-order footer{display:flex;justify-content:space-between}
+  </style>
+  <h2 id="order-title">Reorder fixtures</h2>
+  <p>Drag the ≡ handle or use the arrows. Kickoff times and results stay with each match.</p>
+  <ol>${orderedFixtures(t).map(f=>{
+    const title=f.home&&f.away?f.home+' vs '+f.away:f.stage
+    return `<li data-id="${esc(f.id)}">
+      <button class="grip" aria-label="Drag ${esc(title)}" tabindex="-1">≡</button>
+      <b><small>${esc(f.stage)} · ${f.status}</small>${esc(title)}</b>
+      <button data-step="-1" aria-label="Move ${esc(title)} up">↑</button>
+      <button data-step="1" aria-label="Move ${esc(title)} down">↓</button></li>`
+  }).join('')}</ol>
+  <footer><button class="btn light">Cancel</button><button class="btn">Save order</button></footer>`
+  document.body.append(dialog)
+  const list=dialog.querySelector('ol')
+  const rows=()=>Array.from(list.children)
+  const limits=()=>rows().forEach(row=>{
+    row.querySelector('[data-step="-1"]').disabled=!row.previousElementSibling
+    row.querySelector('[data-step="1"]').disabled=!row.nextElementSibling
+  })
+  limits()
+  list.onclick=e=>{
+    const step=Number(e.target.dataset.step)
+    if(!step||drag)return
+    const row=e.target.closest('li')
+    if(step<0)row.previousElementSibling.before(row)
+    else row.nextElementSibling.after(row)
+    limits()
+    row.scrollIntoView({block:'nearest'})
+    if(e.target.disabled)row.querySelector('[data-step]:enabled').focus()
+    else e.target.focus()
+  }
+
+  let drag=null,frame
+  function move(){
+    const {row,y,offset}=drag
+    const box=list.getBoundingClientRect()
+    const edge=Math.min(45,box.height/4)
+    if(y<box.top+edge)list.scrollTop-=7
+    else if(y>box.bottom-edge)list.scrollTop+=7
+    const target=rows().find(other=>{
+      if(other===row)return false
+      const r=other.getBoundingClientRect()
+      return y<r.top+r.height/2
+    })||null
+    if(row.nextElementSibling!==target)list.insertBefore(row,target)
+    row.style.transform=''
+    row.style.transform='translateY('+(y-offset-row.getBoundingClientRect().top)+'px)'
+  }
+  function animate(){
+    move()
+    frame=requestAnimationFrame(animate)
+  }
+  list.onpointerdown=e=>{
+    if(drag||e.button!==0||!e.target.closest('.grip'))return
+    e.preventDefault()
+    const row=e.target.closest('li')
+    list.setPointerCapture(e.pointerId)
+    drag={row,id:e.pointerId,y:e.clientY,offset:e.clientY-row.getBoundingClientRect().top,next:row.nextElementSibling}
+    row.classList.add('dragging')
+    animate()
+  }
+  list.onpointermove=e=>{if(drag?.id===e.pointerId)drag.y=e.clientY}
+  list.onpointerup=list.onpointercancel=list.onlostpointercapture=e=>{
+    if(drag?.id!==e.pointerId)return
+    cancelAnimationFrame(frame)
+    const {row,next}=drag
+    if(e.type==='pointerup'){drag.y=e.clientY;move()}
+    else list.insertBefore(row,next)
+    row.style.transform=''
+    row.classList.remove('dragging')
+    drag=null
+    limits()
+  }
+  dialog.onclose=()=>{cancelAnimationFrame(frame);dialog.remove()}
+  dialog.querySelector('footer button').onclick=()=>dialog.close()
+  dialog.querySelector('footer button:last-child').onclick=()=>{
+    const order=rows().map(row=>row.dataset.id)
+    dialog.close()
+    act('reorder',{order,version:t.orderVersion||0})
+  }
+  dialog.showModal()
 }

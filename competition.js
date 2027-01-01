@@ -70,6 +70,18 @@ function change(db,x,now=Date.now()){
     db.tournament=t
     return
   }
+  if(x.action==='reorder'){
+    // Keep bracket slots stable. Only the presentation order changes.
+    const ids=new Set(t.fixtures.map(f=>f.id))
+    if(!t.entries||!Array.isArray(x.order)||x.order.length!==ids.size||
+       new Set(x.order).size!==ids.size||x.order.some(id=>!ids.has(id)))
+      throw Error('Order must contain every fixture exactly once')
+    if(x.version!==(t.orderVersion||0))throw Error('Fixture order changed. Refresh and try again.')
+    t.order=x.order.slice()
+    t.orderVersion=x.version+1
+    db.tournament=t
+    return
+  }
   const f=t.fixtures.find(m=>m.id===x.id)
   if(!t.entries||!f)throw Error('Select a generated fixture')
   if(f.revision!==x.revision)throw Error('Match changed. Refresh and check the score.')
