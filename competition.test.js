@@ -1,0 +1,70 @@
+const test=require('node:test')
+const assert=require('node:assert/strict')
+const {change,clubs,suggestions,standings}=require('./competition')
+
+function setup(){
+  const teams=clubs.map((name,i)=>({id:String(i),name})).reverse()
+  const db={teams,tournament:{fixtures:[],events:[]}}
+  const ids=suggestions(teams)
+  change(db,{action:'generate',ids})
+  function play(i,action,data={},time){
+    const {id,revision}=db.tournament.fixtures[i]
+    change(db,{id,revision,action,...data},time)
+  }
+  return {db,play,ids}
+}
+
+test('one meeting per pair, three rounds, stable squad references',()=>{
+  const {db,ids}=setup()
+  const {entries,fixtures}=db.tournament
+  assert.equal(fixtures.length,15)
+  assert.deepEqual(entries.map(e=>e.id),clubs.map((_,i)=>String(i)))
+  assert.throws(()=>change(db,{action:'generate',ids}))
+  for(const e of entries){
+    const games=fixtures.filter(f=>[f.home,f.away].includes(e.name))
+    assert.equal(games.length,3)
+    assert.equal(new Set(games.map(f=>f.stage)).size,3)
+    assert.ok(games.every(f=>f.pool===e.pool))
+    assert.equal(new Set(games.flatMap(f=>[f.home,f.away])).size,4)
+  }
+})
+
+test('clock excludes stoppages and rejects stale writes',()=>{
+  const {db,play}=setup()
+  play(0,'clock',{mode:'start'},1000)
+  play(0,'clock',{mode:'pause'},5200)
+  play(0,'clock',{mode:'start'},11000)
+  const goal={side:'away',type:'Goal',player:'Player'}
+  play(0,'event',goal,13200)
+  assert.throws(()=>play(0,'event',{...goal,revision:3},13200))
+  play(0,'event',{...goal,type:'Assist',player:'Another'},13500)
+  play(0,'clock',{mode:'reset'},14000)
+  assert.deepEqual(db.tournament.events.map(e=>e.seconds),[6,6])
+  assert.equal(db.tournament.fixtures[0].awayScore,1)
+  play(0,'undo')
+  play(0,'undo')
+  assert.equal(db.tournament.fixtures[0].awayScore,0)
+})
+
+test('crossovers, penalties, final and protection of downstream results',()=>{
+  const {db,play}=setup()
+  const finish=(i,homeScore,awayScore,tie)=>play(i,'score',{finish:true,homeScore,awayScore,tie})
+  assert.throws(()=>finish(12,1,0))
+  for(let i=0;i<12;i++)finish(i,i===0?2:0,i===1?1:0)
+  const [a1,a2]=standings(db.tournament,'A')
+  const [b1,b2]=standings(db.tournament,'B')
+  assert.deepEqual([a1.name,a1.pts,b1.name],['Arsenal',5,'Barcelona'])
+  const pair=i=>[db.tournament.fixtures[i].home,db.tournament.fixtures[i].away]
+  assert.deepEqual(pair(12),[a1.name,b2.name])
+  assert.deepEqual(pair(13),[a2.name,b1.name])
+  assert.throws(()=>finish(12,1,1))
+  finish(12,1,1,'away')
+  finish(13,2,0)
+  assert.deepEqual(pair(14),[b2.name,a2.name])
+  finish(14,0,1)
+  assert.equal(db.tournament.fixtures[14].winner,a2.name)
+  assert.throws(()=>finish(0,0,5))
+  assert.throws(()=>finish(12,2,1))
+  assert.equal(db.tournament.fixtures[0].homeScore,2)
+  assert.equal(standings(db.tournament,'A')[0].p,3)
+})

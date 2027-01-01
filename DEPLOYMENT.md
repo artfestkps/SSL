@@ -18,3 +18,13 @@ PostgreSQL uses row-level transactions to serialize auction changes. A real mult
 ## Live video
 
 Create a LiveKit Cloud project. Set LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET in Render. Keep these and DATABASE_URL out of GitHub. Camera and microphone need HTTPS and permission. Two broadcasters can use the two slots; both keep the live tab open. Test on actual phones. Supabase does not provide the video transmission.
+
+## Pool tournament
+
+Deploy the Node service against the existing season database. Confirm storage is connected before entering results. From Tournament data → Dashboard, review the eight squad assignments against the poster and generate the fixtures once. The draw is locked after confirmation. Old league matches and events remain under Fixtures → League archive. The setup preserves manager links and team IDs.
+
+Each club plays three matches. Open a fixture to enter kickoff and venue or use Match centre to select a match. Start the clock, select a team and player, then add a goal. Enter an assist separately. Stop and resume exclude the stoppage. Reset clears only the timer. Undo removes the most recent live event. Manual score changes do not create or remove player events.
+
+Finish each match to award points (3/1/0). Ties use goal difference, goals scored and finally poster order. After all 12 pool results the semi-finals are A1 vs B2 and A2 vs B1. For drawn knockout matches select a shootout winner before finishing. Corrections that would replace a participant in a started knockout are blocked.
+
+Run `node competition.test.js` to verify the draw, scoring, clock and qualification rules.
